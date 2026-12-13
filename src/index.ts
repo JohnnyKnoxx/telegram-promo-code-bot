@@ -88,7 +88,7 @@ bot.command("broadcast", async ctx => {
   const labels = await Promise.all(chatIds.map(async chatId => {
     try {
       const chat = await ctx.api.getChat(chatId);
-      return "@" + ("username" in chat && chat.username ? chat.username : "") || String(chatId);
+      return ("title" in chat && chat.title) || ("username" in chat && chat.username ? "@" + chat.username : String(chatId));
     } catch {
       return String(chatId);
     }
