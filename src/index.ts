@@ -19,9 +19,9 @@ for (const column of ["value", "wager"]) { try { db.exec("ALTER TABLE promo_code
 
 function admin(ctx: Context) { return !!ctx.from && admins.has(ctx.from.id); }
 function details(text: string) {
-  const code = text.match(/code\s*:\s*([A-Za-z0-9][A-Za-z0-9_-]{3,31})/i)?.[1]?.toUpperCase();
-  const value = text.match(/value\s*:\s*([$€£]?\s?[\d,.]+)/i)?.[1]?.replace(/\s+/g, "");
-  const wager = text.match(/(?:7[- ]day\s+)?wager\s*:\s*([$€£]?\s?[\d,.]+)/i)?.[1]?.replace(/\s+/g, "");
+  const code = text.match(/code\\s*:\\s*([A-Za-z0-9][A-Za-z0-9_-]{3,31})/i)?.[1]?.toUpperCase();
+  const value = text.match(/value\\s*:\\s*([$€£]?\\s?[\\d,.]+)/i)?.[1]?.replace(/\\s+/g, "");
+  const wager = text.match(/(?:7[- ]day\\s+)?wager\\s*:\\s*([$€£]?\\s?[\\d,.]+)/i)?.[1]?.replace(/\\s+/g, "");
   return code ? { code, value: value ?? null, wager: wager ?? null } : null;
 }
 async function submit(ctx: Context, text: string) {
@@ -33,7 +33,7 @@ async function submit(ctx: Context, text: string) {
   try {
     db.prepare("INSERT INTO promo_codes (code, source, submitted_by, value, wager) VALUES (?, ?, ?, ?, ?)").run(found.code, text.slice(0, 4000), ctx.from.id, found.value, found.wager);
     const extra = [found.value ? "Value: " + found.value : null, found.wager ? "Wager: " + found.wager : null].filter(Boolean).join(" | ");
-    await ctx.reply("✅ " + found.code + " — pending approval" + (extra ? "\n" + extra : ""));
+    await ctx.reply("✅ " + found.code + " — pending approval" + (extra ? "\\n" + extra : ""));
   } catch {
     await ctx.reply("ℹ️ " + found.code + " — already submitted");
   }
@@ -48,8 +48,35 @@ bot.command("start", ctx => ctx.reply("Forward a promo-code post here. Use /code
 bot.command("chatid", ctx => ctx.reply("Chat ID: " + ctx.chat.id));
 bot.command("alerts", async ctx => {
   if (!destinationChatIds.has(ctx.chat.id)) return;
-  await ctx.reply("Don’t worry—I’m here to stay, unlike the other guy.\n\nTap the button below and I’ll tag you whenever a new Thrill code drops in this group. Tap it again anytime to unsubscribe.", { reply_markup: new InlineKeyboard().text("Tag me on drops", "toggle_drop_alerts") });
+  await ctx.reply("Don’t worry—I’m here to stay, unlike the other guy.\\n\\nTap the button below and I’ll tag you whenever a new Thrill code drops in this group. Tap it again anytime to unsubscribe.", { reply_markup: new InlineKeyboard().text("Tag me on drops", "toggle_drop_alerts") });
 });
+
+// Broadcast only from an authenticated administrator's private chat.
+// Messages are sent as plain text to every configured destination, one at a time.
+bot.command("broadcast", async ctx => {
+  if (ctx.chat.type !== "private") {
+    if (admin(ctx)) await ctx.reply("For safety, use /broadcast in a private chat with me.");
+    return;
+  }
+  if (!admin(ctx)) return void await ctx.reply("Admin access is required.");
+  const message = ctx.match.trim();
+  if (!message) return void await ctx.reply("Usage: /broadcast <message>");
+  if (message.length > 4096) return void await ctx.reply("Message is too long. Telegram allows up to 4096 characters.");
+  let delivered = 0;
+  const failed: number[] = [];
+  for (const chatId of destinationChatIds) {
+    try {
+      await ctx.api.sendMessage(chatId, message);
+      delivered += 1;
+    } catch (error) {
+      failed.push(chatId);
+      console.error("Broadcast delivery failed for chat " + chatId + ":", error);
+    }
+  }
+  const summary = "Broadcast complete: " + delivered + "/" + destinationChatIds.size + " groups received the message.";
+  await ctx.reply(failed.length ? summary + "\\nFailed chat IDs: " + failed.join(", ") : summary);
+});
+
 bot.callbackQuery("toggle_drop_alerts", async ctx => {
   if (!ctx.from || !destinationChatIds.has(ctx.chat?.id ?? 0)) return void await ctx.answerCallbackQuery({ text: "Alerts are only available in the drop groups." });
   const existing = db.prepare("SELECT 1 FROM drop_alert_subscribers WHERE chat_id=? AND user_id=?").get(ctx.chat.id, ctx.from.id);
@@ -67,12 +94,12 @@ bot.command("codes", async ctx => {
   const q = ctx.match.trim().toUpperCase();
   const rows = db.prepare("SELECT id, code, value, wager FROM promo_codes WHERE status='approved' AND code LIKE ? ORDER BY id DESC LIMIT 30").all("%" + q + "%") as {id:number;code:string;value:string|null;wager:string|null}[];
   if (!rows.length) return void await ctx.reply("No approved codes found.");
-  await ctx.reply(rows.map(r => "#" + r.id + " — " + r.code + (r.value ? "\nValue: " + r.value : "") + (r.wager ? "\nWager: " + r.wager : "")).join("\n"), { reply_markup: codeKeyboard(rows) });
+  await ctx.reply(rows.map(r => "#" + r.id + " — " + r.code + (r.value ? "\\nValue: " + r.value : "") + (r.wager ? "\\nWager: " + r.wager : "")).join("\\n"), { reply_markup: codeKeyboard(rows) });
 });
 bot.command("pending", async ctx => {
   if (!admin(ctx)) return void await ctx.reply("Admin access is required.");
   const rows = db.prepare("SELECT id, code, submitted_by FROM promo_codes WHERE status='pending' ORDER BY id").all() as {id:number;code:string;submitted_by:number}[];
-  await ctx.reply(rows.length ? rows.map(r => "#" + r.id + " — " + r.code + " — user " + r.submitted_by).join("\\n") : "No pending submissions.");
+  await ctx.reply(rows.length ? rows.map(r => "#" + r.id + " — " + r.code + " — user " + r.submitted_by).join("\\\\n") : "No pending submissions.");
 });
 for (const action of ["approve", "reject"] as const) bot.command(action, async ctx => {
   if (!admin(ctx)) return void await ctx.reply("Admin access is required.");
