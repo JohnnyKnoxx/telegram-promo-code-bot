@@ -50,6 +50,34 @@ bot.command("alerts", async ctx => {
   if (!destinationChatIds.has(ctx.chat.id)) return;
   await ctx.reply("Don’t worry—I’m here to stay, unlike the other guy.\n\nTap the button below and I’ll tag you whenever a new Thrill code drops in this group. Tap it again anytime to unsubscribe.", { reply_markup: new InlineKeyboard().text("Tag me on drops", "toggle_drop_alerts") });
 });
+// Broadcast only from an authenticated administrator's private chat.
+// Messages are sent as plain text to every configured destination, one at a time.
+bot.command("broadcast", async ctx => {
+  if (ctx.chat.type !== "private") {
+    if (admin(ctx)) await ctx.reply("For safety, use /broadcast in a private chat with me.");
+    return;
+  }
+  if (!admin(ctx)) return void await ctx.reply("Admin access is required.");
+  const message = ctx.match.trim();
+  if (!message) return void await ctx.reply("Usage: /broadcast <message>");
+  if (message.length > 4096) return void await ctx.reply("Message is too long. Telegram allows up to 4096 characters.");
+
+  let delivered = 0;
+  const failed: number[] = [];
+  for (const chatId of destinationChatIds) {
+    try {
+      await ctx.api.sendMessage(chatId, message);
+      delivered += 1;
+    } catch (error) {
+      failed.push(chatId);
+      console.error("Broadcast delivery failed for chat " + chatId + ":", error);
+    }
+  }
+
+  const summary = "Broadcast complete: " + delivered + "/" + destinationChatIds.size + " groups received the message.";
+  await ctx.reply(failed.length ? summary + "\nFailed chat IDs: " + failed.join(", ") : summary);
+});
+
 bot.callbackQuery("toggle_drop_alerts", async ctx => {
   if (!ctx.from || !destinationChatIds.has(ctx.chat?.id ?? 0)) return void await ctx.answerCallbackQuery({ text: "Alerts are only available in the drop groups." });
   const existing = db.prepare("SELECT 1 FROM drop_alert_subscribers WHERE chat_id=? AND user_id=?").get(ctx.chat.id, ctx.from.id);
