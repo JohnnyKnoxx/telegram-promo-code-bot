@@ -50,8 +50,29 @@ bot.command("alerts", async ctx => {
   if (!destinationChatIds.has(ctx.chat.id)) return;
   await ctx.reply("Don’t worry—I’m here to stay, unlike the other guy.\n\nTap the button below and I’ll tag you whenever a new Thrill code drops in this group. Tap it again anytime to unsubscribe.", { reply_markup: new InlineKeyboard().text("Tag me on drops", "toggle_drop_alerts") });
 });
-// Broadcast only from an authenticated administrator's private chat.
-// Messages are sent as plain text to every configured destination, one at a time.
+// Interactive broadcast selection is restricted to authenticated admins in private chat.
+type PendingBroadcast = {
+  message: string;
+  selected: Set<number>;
+  labels: string[];
+  chatId: number;
+  stage: "select" | "preview";
+};
+const pendingBroadcasts = new Map<number, PendingBroadcast>();
+
+function broadcastSelectionKeyboard(state: PendingBroadcast) {
+  const keyboard = new InlineKeyboard();
+  state.labels.forEach((label, index) => {
+    keyboard.text((state.selected.has(index) ? "☑ " : "☐ ") + label.slice(0, 35), "bc:toggle:" + index).row();
+  });
+  keyboard.text("Select all", "bc:all").text("Clear", "bc:clear").row();
+  keyboard.text("Preview", "bc:preview").text("Cancel", "bc:cancel");
+  return keyboard;
+}
+function broadcastPreviewKeyboard() {
+  return new InlineKeyboard().text("Back to groups", "bc:back").text("Confirm and send", "bc:send").row().text("Cancel", "bc:cancel");
+}
+
 bot.command("broadcast", async ctx => {
   if (ctx.chat.type !== "private") {
     if (admin(ctx)) await ctx.reply("For safety, use /broadcast in a private chat with me.");
@@ -60,22 +81,107 @@ bot.command("broadcast", async ctx => {
   if (!admin(ctx)) return void await ctx.reply("Admin access is required.");
   const message = ctx.match.trim();
   if (!message) return void await ctx.reply("Usage: /broadcast <message>");
-  if (message.length > 4096) return void await ctx.reply("Message is too long. Telegram allows up to 4096 characters.");
+  if (message.length > 3900) return void await ctx.reply("Message is too long for the selection preview. Keep it under 3,900 characters.");
 
-  let delivered = 0;
-  const failed: number[] = [];
-  for (const chatId of destinationChatIds) {
+  const chatIds = [...destinationChatIds];
+  if (!chatIds.length) return void await ctx.reply("No broadcast destinations are configured.");
+  const labels = await Promise.all(chatIds.map(async chatId => {
     try {
-      await ctx.api.sendMessage(chatId, message);
-      delivered += 1;
-    } catch (error) {
-      failed.push(chatId);
-      console.error("Broadcast delivery failed for chat " + chatId + ":", error);
+      const chat = await ctx.api.getChat(chatId);
+      return "@" + ("username" in chat && chat.username ? chat.username : "") || String(chatId);
+    } catch {
+      return String(chatId);
     }
-  }
+  }));
+  const state: PendingBroadcast = {
+    message,
+    selected: new Set(chatIds.map((_, index) => index)),
+    labels: labels.map((label, index) => label === "@" ? String(chatIds[index]) : label),
+    chatId: ctx.chat.id,
+    stage: "select"
+  };
+  pendingBroadcasts.set(ctx.from.id, state);
+  await ctx.reply("Choose which groups should receive this announcement. All groups are selected by default.", {
+    reply_markup: broadcastSelectionKeyboard(state)
+  });
+});
 
-  const summary = "Broadcast complete: " + delivered + "/" + destinationChatIds.size + " groups received the message.";
-  await ctx.reply(failed.length ? summary + "\nFailed chat IDs: " + failed.join(", ") : summary);
+bot.callbackQuery(/^bc:/, async ctx => {
+  if (ctx.chat?.type !== "private" || !admin(ctx) || !ctx.from) {
+    await ctx.answerCallbackQuery({ text: "Admin access is required." });
+    return;
+  }
+  const state = pendingBroadcasts.get(ctx.from.id);
+  if (!state || ctx.chat.id !== state.chatId) {
+    await ctx.answerCallbackQuery({ text: "This broadcast session has expired. Start again with /broadcast." });
+    return;
+  }
+  const [action, value] = ctx.callbackQuery.data.slice(3).split(":");
+  if (action === "cancel") {
+    pendingBroadcasts.delete(ctx.from.id);
+    await ctx.answerCallbackQuery({ text: "Broadcast cancelled." });
+    await ctx.editMessageText("Broadcast cancelled.");
+    return;
+  }
+  if (action === "toggle" && state.stage === "select") {
+    const index = Number(value);
+    if (Number.isInteger(index) && index >= 0 && index < state.labels.length) {
+      if (state.selected.has(index)) state.selected.delete(index);
+      else state.selected.add(index);
+    }
+  } else if (action === "all" && state.stage === "select") {
+    state.labels.forEach((_, index) => state.selected.add(index));
+  } else if (action === "clear" && state.stage === "select") {
+    state.selected.clear();
+  } else if (action === "preview" && state.stage === "select") {
+    if (!state.selected.size) {
+      await ctx.answerCallbackQuery({ text: "Select at least one group." });
+      return;
+    }
+    state.stage = "preview";
+  } else if (action === "back" && state.stage === "preview") {
+    state.stage = "select";
+  } else if (action === "send" && state.stage === "preview") {
+    const chatIds = [...destinationChatIds];
+    const selectedIds = [...state.selected].map(index => chatIds[index]).filter((id): id is number => id !== undefined);
+    if (!selectedIds.length) {
+      await ctx.answerCallbackQuery({ text: "No groups selected." });
+      return;
+    }
+    pendingBroadcasts.delete(ctx.from.id);
+    await ctx.answerCallbackQuery({ text: "Sending to " + selectedIds.length + " selected groups." });
+    await ctx.editMessageText("Sending announcement to " + selectedIds.length + " selected groups...");
+    let delivered = 0;
+    const failed: number[] = [];
+    for (const chatId of selectedIds) {
+      try {
+        await ctx.api.sendMessage(chatId, state.message);
+        delivered += 1;
+      } catch (error) {
+        failed.push(chatId);
+        console.error("Broadcast delivery failed for chat " + chatId + ":", error);
+      }
+    }
+    await ctx.api.sendMessage(state.chatId,
+      "Broadcast complete: " + delivered + "/" + selectedIds.length + " selected groups received the message." +
+      (failed.length ? "\nFailed chat IDs: " + failed.join(", ") : ""));
+    return;
+  }
+  if (state.stage === "preview") {
+    const selectedLabels = [...state.selected].map(index => state.labels[index]).filter(Boolean);
+    await ctx.answerCallbackQuery();
+    await ctx.editMessageText(
+      "Broadcast preview\nSelected groups (" + selectedLabels.length + "):\n" +
+      selectedLabels.join("\n") + "\n\nMessage:\n\n" + state.message,
+      { reply_markup: broadcastPreviewKeyboard() }
+    );
+  } else {
+    await ctx.answerCallbackQuery();
+    await ctx.editMessageText(
+      "Choose which groups should receive this announcement. " + state.selected.size + " of " + state.labels.length + " selected.",
+      { reply_markup: broadcastSelectionKeyboard(state) }
+    );
+  }
 });
 
 bot.callbackQuery("toggle_drop_alerts", async ctx => {
