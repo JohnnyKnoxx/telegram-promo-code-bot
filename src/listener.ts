@@ -1,7 +1,8 @@
 import "dotenv/config";
 import { resolveDestinationChatIds } from "./destination-chats.js";
 import Database from "better-sqlite3";
-import { TelegramClient } from "telegram";
+import { TelegramClient, utils } from "telegram";
+import { SHUFFLE_CHANNEL_ID, getDropPlatform, isConfiguredThrillSource, dropHeading } from "./source-channels.js";
 import { StringSession } from "telegram/sessions";
 import { NewMessage } from "telegram/events";
 import fs from "node:fs";
@@ -13,7 +14,7 @@ const session = process.env.TELEGRAM_SESSION;
 const botToken = process.env.BOT_TOKEN;
 const dbPath = process.env.DATABASE_PATH ?? "./data/promo-codes.db";
 const rawSources = (process.env.SOURCE_CHANNELS ?? "@thrilldrops,@Thrillcom").split(",").map(s => s.trim()).filter(Boolean);
-const sources = rawSources.filter(source => source !== "3085902874" && source !== "-1003085902874");
+const sources = rawSources.filter(isConfiguredThrillSource);
 const destinations = resolveDestinationChatIds(process.env.DESTINATION_CHAT_IDS ?? "-1002312794442,-1003653622779");
 
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -35,9 +36,15 @@ if (!apiId || !apiHash || !session || !botToken) {
   await client.connect();
 
   const sourceEntities = await Promise.all(sources.map(source => client.getEntity(source)));
-  console.log("Resolved source channels: " + sources.join(", "));
+  const thrillChatIds = new Set(sourceEntities.map(entity => utils.getPeerId(entity)));
+  console.log("Resolved Thrill source channels: " + sources.join(", "));
 
   client.addEventHandler(async event => {
+    // Check the exact marked chat ID before reading content or touching the database.
+    const peer = event.message.peerId;
+    if (!peer) return;
+    const platform = getDropPlatform(utils.getPeerId(peer), thrillChatIds);
+    if (!platform) return;
     const text = event.message.message ?? "";
     const code = text.match(/code\s*:\s*([A-Za-z0-9][A-Za-z0-9_-]{3,31})/i)?.[1];
     if (!code) return;
@@ -55,7 +62,7 @@ if (!apiId || !apiHash || !session || !botToken) {
       return;
     }
 
-    const body = "🔥 <b>THRILL DROP</b>" +
+    const body = dropHeading(platform) +
       (value ? "\n\n<b>Value:</b> " + value : "") +
       (claims ? "\n<b>Claims:</b> " + claims : "") +
       (wager ? "\n<b>7-Day Wager:</b> " + wager : "") +
@@ -89,7 +96,14 @@ if (!apiId || !apiHash || !session || !botToken) {
     }
 
     console.log("Processed approved code: " + delivered + "/" + destinations.length + " destination deliveries acknowledged.");
-  }, new NewMessage({ chats: sources }));
+  }, new NewMessage({}));
 
-  console.log("Channel listener active for " + sources.join(", "));
+  console.log("Channel listener active for Thrill sources and Shuffle " + SHUFFLE_CHANNEL_ID);
+  // A numeric channel ID alone cannot grant Telegram access. Check the session
+  // without blocking existing monitoring or joining any channel automatically.
+  void client.getDialogs({}).then(dialogs => {
+    const found = dialogs.some(dialog => dialog.id?.toString() === SHUFFLE_CHANNEL_ID);
+    if (found) console.log("Shuffle source found in Telegram session dialogs: " + SHUFFLE_CHANNEL_ID);
+    else console.warn("Shuffle source not found in Telegram session dialogs; verify the listener account is subscribed: " + SHUFFLE_CHANNEL_ID);
+  }).catch(() => console.warn("Could not verify Shuffle source membership; existing monitoring remains active."));
 }
