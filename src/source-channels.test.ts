@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SHUFFLE_CHANNEL_ID, getDropPlatform, isConfiguredThrillSource, dropHeading } from "./source-channels.js";
+import { SHUFFLE_CHANNEL_ID, getDropPlatform, isConfiguredThrillSource, dropHeading, getDropDestinations } from "./source-channels.js";
 
 test("routes the requested marked channel ID as Shuffle even if also configured as Thrill", () => {
   assert.equal(SHUFFLE_CHANNEL_ID, "-1002185512641");
@@ -21,4 +21,11 @@ test("preserves existing source exclusions and removes redundant Shuffle IDs fro
     ["@thrilldrops", "@Thrillcom", "3085902874", "-1003085902874", "2185512641", SHUFFLE_CHANNEL_ID, "@AnotherSource"].filter(isConfiguredThrillSource),
     ["@thrilldrops", "@Thrillcom", "@AnotherSource"]
   );
+});
+
+
+test("routes Shuffle only to ABCKNOX and leaves all Thrill destinations intact", () => {
+  const existing = [-1002312794442, -1003653622779, -1003928018764];
+  assert.deepEqual(getDropDestinations("SHUFFLE", existing), [-1003928018764]);
+  assert.deepEqual(getDropDestinations("THRILL", existing), existing);
 });
