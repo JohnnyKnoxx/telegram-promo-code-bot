@@ -2,7 +2,8 @@ import "dotenv/config";
 import { resolveDestinationChatIds } from "./destination-chats.js";
 import Database from "better-sqlite3";
 import { TelegramClient, utils } from "telegram";
-import { SHUFFLE_CHANNEL_ID, getDropPlatform, isConfiguredThrillSource, dropHeading } from "./source-channels.js";
+import { SHUFFLE_CHANNEL_ID, getDropPlatform, isConfiguredThrillSource, dropHeading, getDropDestinations } from "./source-channels.js";
+import { parseDrop } from "./drop-parser.js";
 import { StringSession } from "telegram/sessions";
 import { NewMessage } from "telegram/events";
 import fs from "node:fs";
@@ -46,19 +47,19 @@ if (!apiId || !apiHash || !session || !botToken) {
     const platform = getDropPlatform(utils.getPeerId(peer), thrillChatIds);
     if (!platform) return;
     const text = event.message.message ?? "";
-    const code = text.match(/code\s*:\s*([A-Za-z0-9][A-Za-z0-9_-]{3,31})/i)?.[1];
-    if (!code) return;
-
-    const value = text.match(/value\s*:\s*([$€£]?\s?[\d,.]+)/i)?.[1]?.replace(/\s+/g, "");
-    const wager = text.match(/(?:7[- ]day\s+)?wager\s*:\s*([$€£]?\s?[\d,.]+)/i)?.[1]?.replace(/\s+/g, "");
-    const loss = text.match(/(?:7[- ]day\s+)?loss\s*:\s*([$€£]?\s?[\d,.]+)/i)?.[1]?.replace(/\s+/g, "");
-    const claims = text.match(/claims\s*:\s*([\d,.]+)/i)?.[1];
+    const drop = parseDrop(text, platform);
+    if (!drop) {
+      if (platform === "SHUFFLE") console.log("Shuffle source message " + event.message.id + " ignored: no recognized code.");
+      return;
+    }
+    const { code, value, wager, loss, claims, requirement, claimLimit } = drop;
+    const targets = getDropDestinations(platform, destinations);
 
     try {
       db.prepare("INSERT INTO promo_codes (code, source, submitted_by, status, value, wager) VALUES (?, ?, ?, 'approved', ?, ?)")
         .run(code, text.slice(0, 4000), 0, value ?? null, wager ?? null);
     } catch {
-      console.log("Skipped duplicate code " + code);
+      console.log(platform + " drop skipped: code already stored or database write failed.");
       return;
     }
 
@@ -66,10 +67,12 @@ if (!apiId || !apiHash || !session || !botToken) {
       (value ? "\n\n<b>Value:</b> " + value : "") +
       (claims ? "\n<b>Claims:</b> " + claims : "") +
       (wager ? "\n<b>7-Day Wager:</b> " + wager : "") +
-      (loss ? "\n<b>7-Day Loss:</b> " + loss : "");
+      (loss ? "\n<b>7-Day Loss:</b> " + loss : "") +
+      (requirement ? "\n<b>Requirement:</b> " + requirement : "") +
+      (claimLimit ? "\n<b>Claim Limit:</b> " + claimLimit + " users" : "");
 
     let delivered = 0;
-    for (const chatId of destinations) {
+    for (const chatId of targets) {
       const rows = db.prepare("SELECT user_id, display_name FROM drop_alert_subscribers WHERE chat_id=?").all(chatId) as { user_id: number; display_name: string }[];
       const mentions = rows.map(row => '<a href="tg://user?id=' + row.user_id + '">' + escapeHtml(row.display_name) + "</a>").join(" ");
       const tagLine = mentions ? "\n\n🔔 " + mentions : "";
@@ -88,17 +91,18 @@ if (!apiId || !apiHash || !session || !botToken) {
         if (result.ok) {
           delivered += 1;
         } else {
-          console.error("Promo code delivery failed for chat " + chatId + " (Telegram HTTP " + result.status + ").");
+          console.error(platform + " drop delivery failed for chat " + chatId + " (Telegram HTTP " + result.status + ").");
         }
       } catch {
-        console.error("Promo code delivery failed for chat " + chatId + " (network error).");
+        console.error(platform + " drop delivery failed for chat " + chatId + " (network error).");
       }
     }
 
-    console.log("Processed approved code: " + delivered + "/" + destinations.length + " destination deliveries acknowledged.");
+    console.log(platform + " drop: " + delivered + "/" + targets.length + " destination deliveries acknowledged.");
   }, new NewMessage({}));
 
   console.log("Channel listener active for Thrill sources and Shuffle " + SHUFFLE_CHANNEL_ID);
+  console.log("Shuffle automatic destination: " + getDropDestinations("SHUFFLE", destinations).join(", "));
   // A numeric channel ID alone cannot grant Telegram access. Check the session
   // without blocking existing monitoring or joining any channel automatically.
   void client.getDialogs({}).then(dialogs => {

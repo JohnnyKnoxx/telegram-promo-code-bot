@@ -22,6 +22,6 @@ jobs:
       # The existing legacy bot and Telegram SDK have unrelated TS errors.
       # Fail this PR if the newly added destination/anti-spam code fails typechecking.
       - name: Typecheck destination routing
-        run: npx --no-install tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --types node src/destination-chats.ts src/source-channels.ts
+        run: npx --no-install tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --types node src/destination-chats.ts src/source-channels.ts src/drop-parser.ts
       - name: Verify group silence and all destination routing
-        run: npx --no-install tsx --test src/destination-chats.test.ts src/source-channels.test.ts
+        run: npx --no-install tsx --test src/destination-chats.test.ts src/source-channels.test.ts src/drop-parser.test.ts
